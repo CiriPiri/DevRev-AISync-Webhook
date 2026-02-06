@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DevRev Agent Monitor</title>
+    <style>
+      :root {
+        --bg-color: #f0f2f5;
+        --card-bg: #ffffff;
+        --text-primary: #1a1a1a;
+        --text-secondary: #65676b;
+        --success: #36a420;
+        --error: #ff0000;
+        --highlight: #0084ff;
+        --code-bg: #282c34;
+      }
+
+      body {
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+          Arial, sans-serif;
+        background-color: var(--bg-color);
+        color: var(--text-primary);
+        max-width: 900px;
+        margin: 0 auto;
+        padding: 40px 20px;
+      }
+
+      /* Header & Status */
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 30px;
+        border-bottom: 2px solid #e4e6eb;
+        padding-bottom: 15px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 1.8rem;
+        color: #1c1e21;
+      }
+
+      .status-badge {
+        font-size: 0.85rem;
+        padding: 5px 12px;
+        border-radius: 15px;
+        font-weight: 600;
+        background: #e4e6eb;
+        color: var(--text-secondary);
+      }
+      .status-badge.connected {
+        background: #e6f7e9;
+        color: var(--success);
+      }
+      .status-badge.disconnected {
+        background: #ffebe9;
+        color: var(--error);
+      }
+
+      /* Feed Area */
+      #feed {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+
+      /* Result Card */
+      .card {
+        background: var(--card-bg);
+        border-radius: 10px;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+        padding: 20px;
+        border-left: 5px solid #ccc;
+        transition: transform 0.2s ease;
+      }
+      .card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+      }
+      .card.success {
+        border-left-color: var(--success);
+      }
+      .card.error {
+        border-left-color: var(--error);
+      }
+      .card.waiting {
+        border-left-color: #f1c40f;
+        border-style: dashed;
+      }
+
+      .card-header {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 15px;
+        font-size: 0.8rem;
+        color: var(--text-secondary);
+      }
+
+      /* Data Grid */
+      .data-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 15px;
+        margin-bottom: 15px;
+      }
+
+      .field-label {
+        font-size: 0.75rem;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: var(--text-secondary);
+        margin-bottom: 4px;
+      }
+
+      .field-value {
+        font-size: 1.1rem;
+        font-weight: 600;
+        word-break: break-word;
+      }
+      .field-value.highlight {
+        color: var(--highlight);
+      }
+      .field-value.yes {
+        color: var(--success);
+      }
+      .field-value.no {
+        color: var(--error);
+      }
+
+      /* Debug / Raw JSON Section */
+      .debug-section {
+        margin-top: 15px;
+        border-top: 1px solid #eee;
+        padding-top: 10px;
+      }
+      .toggle-btn {
+        background: none;
+        border: none;
+        color: var(--highlight);
+        font-size: 0.85rem;
+        cursor: pointer;
+        padding: 0;
+        text-decoration: underline;
+      }
+      .raw-json {
+        display: none;
+        background: var(--code-bg);
+        color: #abb2bf;
+        padding: 15px;
+        border-radius: 6px;
+        font-family: "Courier New", Courier, monospace;
+        font-size: 0.8rem;
+        margin-top: 10px;
+        white-space: pre-wrap;
+        overflow-x: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>🤖 DevRev Agent Monitor</h1>
+      <div id="connection-status" class="status-badge disconnected">
+        Disconnected
+      </div>
+    </header>
+
+    <div id="feed">
+      <div class="card waiting">
+        <div class="field-value" style="color: #f1c40f; text-align: center">
+          ⏳ Waiting for incoming webhook events...
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const feed = document.getElementById("feed");
+      const statusBadge = document.getElementById("connection-status");
+      let isFirstMessage = true;
+      let eventSource;
+
+      function connect() {
+        console.log("Attempting to connect to SSE...");
+        eventSource = new EventSource("/events");
+
+        eventSource.onopen = () => {
+          statusBadge.textContent = "● Live Connected";
+          statusBadge.className = "status-badge connected";
+        };
+
+        eventSource.onerror = () => {
+          statusBadge.textContent = "○ Disconnected (Retrying...)";
+          statusBadge.className = "status-badge disconnected";
+          // EventSource auto-retries, but UI needs to reflect status
+        };
+
+        eventSource.onmessage = function (event) {
+          // Clear the "Waiting..." placeholder on first real message
+          if (isFirstMessage) {
+            feed.innerHTML = "";
+            isFirstMessage = false;
+          }
+
+          try {
+            const fullData = JSON.parse(event.data);
+            renderCard(fullData);
+          } catch (e) {
+            console.error("Failed to parse event data", e);
+          }
+        };
+      }
+
+      function renderCard(fullData) {
+        let aiMessage = {};
+        let isError = false;
+        let rawString = "No message content found.";
+
+        // 1. ROBUST PARSING LOGIC
+        try {
+          // Check if this is an AI Agent Response
+          if (
+            fullData.ai_agent_response &&
+            fullData.ai_agent_response.message
+          ) {
+            rawString = fullData.ai_agent_response.message;
+
+            // CLEANUP: Remove Markdown (```json ... ```)
+            const cleanString = rawString
+              .replace(/```json/g, "") // Remove start tag
+              .replace(/```/g, "") // Remove end tag
+              .trim(); // Remove whitespace
+
+            aiMessage = JSON.parse(cleanString);
+          } else {
+            // It might be a generic webhook event (like work_created)
+            aiMessage = {
+              consent: "EVENT",
+              TKT: fullData.type || "Unknown Type",
+              Email_to_remove: "N/A",
+            };
+            // Treat generic events as "Waiting" or neutral, not success
+            isError = true;
+          }
+        } catch (e) {
+          console.warn("Parsing Error:", e);
+          aiMessage = { consent: "PARSING ERROR", info: rawString };
+          isError = true;
+        }
+
+        // 2. CREATE HTML ELEMENTS
+        const card = document.createElement("div");
+        // Determine card color: YES = Success, NO = Error/Red, Other = Neutral
+        const cardType = aiMessage.consent === "YES" ? "success" : "error";
+        card.className = `card ${cardType}`;
+
+        const uniqueId = "json-" + Date.now();
+        const timestamp = new Date().toLocaleTimeString();
+
+        card.innerHTML = `
+                <div class="card-header">
+                    <span>ID: ${fullData.id ? fullData.id.split("/").pop() : "Unknown"}</span>
+                    <span>${timestamp}</span>
+                </div>
+
+                <div class="data-grid">
+                    <div>
+                        <div class="field-label">Consent Given?</div>
+                        <div class="field-value ${aiMessage.consent === "YES" ? "yes" : "no"}">
+                            ${aiMessage.consent || "UNKNOWN"}
+                        </div>
+                    </div>
+
+                    <div>
+                        <div class="field-label">Ticket ID</div>
+                        <div class="field-value highlight">
+                            ${aiMessage.TKT || "N/A"}
+                        </div>
+                    </div>
+                </div>
+
+                <div style="margin-bottom: 15px;">
+                    <div class="field-label">Email to Remove</div>
+                    <div class="field-value" style="font-size: 1rem;">
+                        ${aiMessage.Email_to_remove || "None found"}
+                    </div>
+                </div>
+
+                <div class="debug-section">
+                    <button class="toggle-btn" onclick="toggleDebug('${uniqueId}')">
+                        Show/Hide Raw Payload
+                    </button>
+                    <div id="${uniqueId}" class="raw-json">${escapeHtml(JSON.stringify(fullData, null, 4))}</div>
+                </div>
+            `;
+
+        // Add new card to the top
+        feed.prepend(card);
+      }
+
+      // Helper to prevent XSS in the debug view
+      function escapeHtml(text) {
+        return text
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
+      }
+
+      function toggleDebug(id) {
+        const el = document.getElementById(id);
+        el.style.display = el.style.display === "block" ? "none" : "block";
+      }
+
+      // Initialize connection
+      connect();
+    </script>
+  </body>
+</html>
